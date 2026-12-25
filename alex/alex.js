@@ -19,6 +19,7 @@
     cx: 0.5, cy: 0.42,
     spin: true, dragging: false,
     arc: 0, highlight: 0, labels: 0, paris: 0,
+    guesses: [],
   };
 
   let W = 0, H = 0, DPR = 1, R0 = 1;
@@ -103,6 +104,15 @@
     lg.addColorStop(1, "rgba(0,0,15,.55)");
     ctx.fillStyle = lg; ctx.fillRect(0, 0, W, H);
     ctx.restore();
+
+    // guesses
+    for (const g of state.guesses) {
+      if (!visible(g.at)) continue;
+      const [x, y] = projection(g.at);
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2);
+      ctx.fillStyle = g.color; ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 1.5; ctx.stroke();
+    }
 
     // Malta glow
     if (malta && state.highlight > 0) {
@@ -247,86 +257,96 @@
     });
   }
 
-  // drag to rotate
+  // drag to rotate, tap to guess
+  let down = null;
   d3.select(canvas).call(
     d3.drag()
-      .on("start", () => { state.dragging = true; })
+      .on("start", (e) => { state.dragging = true; down = [e.x, e.y]; })
       .on("drag", (e) => {
         const f = 0.32 / state.k;
         state.lon -= e.dx * f;
         state.lat = Math.max(-80, Math.min(80, state.lat + e.dy * f));
       })
-      .on("end", () => { state.dragging = false; })
+      .on("end", (e) => {
+        state.dragging = false;
+        if (down && Math.hypot(e.x - down[0], e.y - down[1]) < 6) onGlobeClick(e.x, e.y);
+        down = null;
+      })
   );
+  canvas.addEventListener("wheel", (e) => { e.preventDefault(); zoomBy(Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
 
-  // ---------- game ----------
-  const CLUES = [
-    { text: "C'est au bord de la Méditerranée, sur une île. Enfin… sur plusieurs petites îles.", view: [16, 39, 2.6] },
-    { text: "Environ 300 jours de soleil par an. On y parle anglais et on roule à gauche, et pourtant c'est en Europe.", view: [14.6, 37.2, 5] },
-    { text: "Les chevaliers y ont tenu un siège légendaire en 1565. Et sa capitale est la plus petite de l'Union européenne.", view: [14.3, 36.6, 9] },
+  // ---------- hot / cold game ----------
+  const HEAT = [
+    { max: 250, label: "BRÛLANT 🔥🔥🔥", msg: "Tu y es presque !! Regarde bien autour…", color: "#ff2d2d", k: 22, fly: true },
+    { max: 700, label: "Très chaud 🔥", msg: "Ça commence à brûler…", color: "#ff5a2b", k: 9, fly: true },
+    { max: 1500, label: "Chaud ☀️", msg: "Tu chauffes !", color: "#ff9a3a", k: 4.5, fly: true },
+    { max: 3000, label: "Tiède 🌤️", msg: "Bof… c'est tiède.", color: "#ffd45c", k: 2.4, fly: true },
+    { max: 6000, label: "Froid ❄️", msg: "Froid. Pas par là.", color: "#7cc8ff", k: 1.4, fly: false },
+    { max: Infinity, label: "Glacial 🥶", msg: "Glacial ! Rien à voir.", color: "#5b8dff", k: 1, fly: false },
   ];
-  const OPTIONS = ["Crète", "Sicile", "Malte", "Chypre"];
-  const ANSWER = "Malte";
-  const WRONG = {
-    "Crète": "Raté, mais tu chauffes, c'est une île grecque bien plus à l'est.",
-    "Sicile": "Ooh, tout près ! Mais non, pas la Sicile.",
-    "Chypre": "Non, Chypre c'est tout au bout, presque au Moyen-Orient.",
-  };
-  let clueIndex = 0, done = false;
+  const FOUND_KM = 70;
+  let tries = 0, done = false, busy = false;
 
-  const screens = { intro: $("#intro"), game: $("#game"), reveal: $("#reveal") };
+  const screens = { intro: $("#intro"), gift: $("#gift"), game: $("#game"), reveal: $("#reveal") };
   function show(name) {
     for (const [k, el] of Object.entries(screens)) el.classList.toggle("is-active", k === name);
   }
+  const inGame = () => screens.game.classList.contains("is-active") && !done;
 
-  function gameCy() { return isMobile() ? 0.3 : 0.36; }
+  function onGlobeClick(x, y) {
+    if (!inGame() || busy) return;
+    const cx = W * state.cx, cy = H * state.cy, r = R0 * state.k;
+    if (Math.hypot(x - cx, y - cy) > r) return; // clicked in space
+    const p = projection.invert([x, y]);
+    if (!p || !isFinite(p[0]) || !visible(p)) return;
 
-  function setClue(i) {
-    clueIndex = i;
-    const c = CLUES[i];
-    const el = $("#clue");
-    el.textContent = c.text;
-    el.classList.remove("swap"); void el.offsetWidth; el.classList.add("swap");
-    $("#clueLabel").textContent = `Indice ${i + 1} / ${CLUES.length}`;
-    document.querySelectorAll("#dots i").forEach((d, j) => d.classList.toggle("on", j <= i));
-    flyTo(c.view[0], c.view[1], c.view[2], 2200, 0.5, gameCy());
-  }
+    tries++;
+    $("#tries").textContent = tries + (tries > 1 ? " essais" : " essai");
+    if (tries >= 7) $("#giveup").hidden = false;
 
-  function buildChoices() {
-    const box = $("#choices");
-    box.innerHTML = "";
-    for (const name of OPTIONS) {
-      const b = document.createElement("button");
-      b.className = "choice"; b.type = "button"; b.textContent = name;
-      b.addEventListener("click", () => guess(b, name));
-      box.appendChild(b);
-    }
-  }
-
-  function guess(btn, name) {
-    if (done || btn.disabled) return;
-    if (name === ANSWER) {
-      btn.classList.add("right");
-      $("#feedback").textContent = "OUI !! Bien joué 🎉";
+    const km = d3.geoDistance(p, MALTA) * 6371;
+    if (km < FOUND_KM || (malta && d3.geoContains(malta, p))) {
+      state.guesses.push({ at: p, color: "#ffcf5c" });
+      setHeat("TROUVÉ !!! 🎉", "C'est là !", "#ffcf5c", 1);
       return reveal(true);
     }
-    btn.classList.add("wrong"); btn.disabled = true;
-    const msg = WRONG[name] || "Non !";
-    if (clueIndex < CLUES.length - 1) {
-      $("#feedback").textContent = msg + " Indice suivant…";
-      setTimeout(() => setClue(clueIndex + 1), 900);
-    } else {
-      $("#feedback").textContent = msg;
+    const lvl = HEAT.find((h) => km < h.max);
+    state.guesses.push({ at: p, color: lvl.color });
+    // 0 (far) -> 1 (on it), log scale so the bar moves a lot near the target
+    const heat = Math.max(0.04, Math.min(0.97, 1 - Math.log(km / FOUND_KM) / Math.log(20000 / FOUND_KM)));
+    setHeat(lvl.label, lvl.msg, lvl.color, heat);
+
+    // zoom towards hot guesses, back out on cold ones
+    if (lvl.fly) {
+      busy = true;
+      flyTo(p[0], p[1], Math.max(lvl.k, Math.min(state.k, lvl.k * 1.6)), 1300).then(() => (busy = false));
+    } else if (state.k > lvl.k) {
+      busy = true;
+      flyTo(state.lon, state.lat, lvl.k, 1000).then(() => (busy = false));
     }
+  }
+
+  function setHeat(label, msg, color, heat) {
+    const l = $("#heatLabel");
+    l.textContent = label; l.style.color = color;
+    l.classList.remove("bump"); void l.offsetWidth; l.classList.add("bump");
+    $("#heatMsg").textContent = msg;
+    $("#thermo").style.width = (100 - heat * 100) + "%";
+  }
+
+  function zoomBy(f) {
+    if (!inGame()) return;
+    state.k = Math.max(1, Math.min(40, state.k * f));
   }
 
   async function reveal(won) {
     done = true;
     $("#revealSub").textContent = won
-      ? "Trouvé ! Un voyage offert par Bruno : le soleil, la mer la plus bleue de la Méditerranée et des villes de chevaliers."
+      ? `Trouvé en ${tries} essai${tries > 1 ? "s" : ""} ! Un voyage offert par Bruno : le soleil, la mer la plus bleue de la Méditerranée et des villes de chevaliers.`
       : "Un voyage offert par Bruno : le soleil, la mer la plus bleue de la Méditerranée et des villes de chevaliers.";
-    await wait(900);
+    await wait(won ? 1100 : 300);
     show(null);
+    state.guesses = [];
     const mob = isMobile();
     // Europe view: Paris and Malta both on screen
     await flyTo(8.2, 43.5, mob ? 2.4 : 2.9, 1800, 0.5, mob ? 0.36 : 0.46);
@@ -348,15 +368,17 @@
   }
 
   async function replay() {
-    done = false;
     show(null);
     tween(500, (t) => { state.highlight = 1 - t; state.labels = 1 - t; });
     state.arc = 0; state.paris = 0;
-    await flyTo(-10, 25, 1, 2200, 0.5, isMobile() ? 0.36 : 0.42);
-    state.highlight = 0; state.labels = 0;
+    await flyTo(-30, 22, 1, 2200, 0.5, 0.42);
+    state.highlight = 0; state.labels = 0; state.guesses = [];
+    tries = 0; done = false; busy = false;
+    $("#tries").textContent = "0 essai"; $("#giveup").hidden = true;
+    $("#heatLabel").textContent = "À toi de jouer"; $("#heatLabel").style.color = "";
+    $("#heatMsg").textContent = "Fais tourner le globe et clique là où tu penses.";
+    $("#thermo").style.width = "100%";
     state.spin = true;
-    $("#feedback").textContent = "";
-    buildChoices();
     show("intro");
   }
 
@@ -390,19 +412,22 @@
   }
 
   // ---------- boot ----------
-  $("#start").addEventListener("click", () => { show("game"); setClue(0); });
+  $("#start").addEventListener("click", () => show("gift"));
+  $("#where").addEventListener("click", () => {
+    show("game");
+    flyTo(-25, 25, 1, 1400, 0.5, isMobile() ? 0.56 : 0.56);
+  });
   $("#giveup").addEventListener("click", () => {
     if (done) return;
-    const right = [...document.querySelectorAll(".choice")].find((b) => b.textContent === ANSWER);
-    if (right) right.classList.add("right");
-    $("#feedback").textContent = "Pas grave, voilà la réponse…";
+    setHeat("C'était ici 👇", "Pas grave, je te montre…", "#ffcf5c", 1);
     reveal(false);
   });
+  $("#zin").addEventListener("click", () => zoomBy(1.6));
+  $("#zout").addEventListener("click", () => zoomBy(1 / 1.6));
   $("#replay").addEventListener("click", replay);
   window.addEventListener("resize", resize);
 
   resize();
-  buildChoices();
   requestAnimationFrame(loop);
 
   fetch("https://cdn.jsdelivr.net/npm/world-atlas@2/countries-50m.json")
