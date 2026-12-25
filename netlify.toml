@@ -19,3 +19,8 @@
   for = "/projects/*"
   [headers.values]
     X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/alex/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
