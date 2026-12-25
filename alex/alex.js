@@ -302,7 +302,7 @@
 
     tries++;
     $("#tries").textContent = tries + (tries > 1 ? " essais" : " essai");
-    if (tries >= 7) $("#giveup").hidden = false;
+    if (tries >= 15) $("#giveup").hidden = false;
 
     const km = d3.geoDistance(p, MALTA) * 6371;
     if (km < FOUND_KM || (malta && d3.geoContains(malta, p))) {
